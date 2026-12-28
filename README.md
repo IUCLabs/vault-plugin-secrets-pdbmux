@@ -135,8 +135,11 @@ vault write pdbmux/config \
   admin_token="$PDBMUX_ADMIN_TOKEN"
 ```
 
-`admin_token` is never returned on read. Add `ca_cert=@ca.pem` if pdbmux's TLS
-certificate is not signed by a CA in the system trust store.
+`admin_token` is never returned on read. `base_url` must be `https://`
+(`http://` needs `allow_insecure_http=true`). Add `ca_cert=@ca.pem` if pdbmux's
+TLS certificate is not signed by a CA in the system trust store. Set
+`max_token_ttl` to match pdbmux's own `max_token_ttl` if it is not the default
+`24h`.
 
 ## Usage
 
@@ -157,8 +160,8 @@ $ vault read pdbmux/creds/decomm
 Key                  Value
 ---                  -----
 lease_id             pdbmux/creds/decomm/AbC...
-lease_duration       15m
-lease_renewable      true
+lease_duration       14m59s
+lease_renewable      false
 backends             [pdb-a]
 certname_patterns    [*.example.com]
 expires_at           2026-01-01T12:15:00Z
@@ -175,9 +178,9 @@ Revoke it early:
 vault lease revoke pdbmux/creds/decomm/AbC...
 ```
 
-pdbmux caps `ttl_seconds` at its `max_token_ttl` (default `24h`); keep each
-role's `ttl` within it, or set `max_ttl`, since the mount default (768h) is
-refused at mint.
+Every role needs a `ttl`, at most the config's `max_token_ttl` (default
+`24h`, matching pdbmux). Leases are not renewable: the token's pdbmux expiry
+is fixed at mint, so read `creds/<role>` again for longer access.
 
 ## Documentation
 

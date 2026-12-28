@@ -10,6 +10,8 @@ import (
 	pdbmux "github.com/IUCLabs/vault-plugin-secrets-pdbmux"
 )
 
+var version = "dev"
+
 func main() {
 	apiClientMeta := &api.PluginAPIClientMeta{}
 	flags := apiClientMeta.FlagSet()
@@ -23,7 +25,7 @@ func main() {
 	tlsProviderFunc := api.VaultPluginTLSProvider(tlsConfig)
 
 	err := plugin.ServeMultiplex(&plugin.ServeOpts{
-		BackendFactoryFunc: pdbmux.Factory,
+		BackendFactoryFunc: pdbmux.NewFactory(version),
 		TLSProviderFunc:    tlsProviderFunc,
 	})
 	if err != nil {

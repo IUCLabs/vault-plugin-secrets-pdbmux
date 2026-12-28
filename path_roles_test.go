@@ -90,6 +90,7 @@ func TestRole_Validation(t *testing.T) {
 		"operations":        "deactivate",
 		"backends":          "pdb-a",
 		"certname_patterns": "*",
+		"ttl":               "5m",
 	}
 	with := func(kv ...interface{}) map[string]interface{} {
 		out := map[string]interface{}{}
@@ -116,7 +117,13 @@ func TestRole_Validation(t *testing.T) {
 		{"empty operations", with("operations", ""), "operations must"},
 		{"missing backends", with("backends", nil), "backends must be a non-empty"},
 		{"missing patterns", with("certname_patterns", nil), "certname_patterns must be a non-empty"},
-		{"slash in pattern", with("certname_patterns", "a/b"), "must not contain '/'"},
+		{"slash in pattern", with("certname_patterns", "a/b"), "may only contain"},
+		{"space in pattern", with("certname_patterns", "web 1.example.com"), "may only contain"},
+		{"at in pattern", with("certname_patterns", "web@example.com"), "may only contain"},
+		{"missing ttl", with("ttl", nil), "ttl is required"},
+		{"zero ttl", with("ttl", "0"), "ttl is required"},
+		{"ttl above max_token_ttl", with("ttl", "25h"), "max_token_ttl"},
+		{"max_ttl above max_token_ttl", with("max_ttl", "48h"), "max_token_ttl"},
 		{"bad glob", with("certname_patterns", "web[.example.com"), "not a valid glob"},
 		{"control char label", with("label", "a\nb"), "no control characters"},
 		{"long label", with("label", strings.Repeat("x", maxLabelLength+1)), "at most 256 bytes"},
@@ -146,6 +153,7 @@ func TestRole_CleanOperationsRejectBroadPatterns(t *testing.T) {
 				"operations":        "ca-clean",
 				"backends":          "pdb-a",
 				"certname_patterns": p,
+				"ttl":               "5m",
 			})
 			if resp == nil || !resp.IsError() || !strings.Contains(resp.Data["error"].(string), "too broad") {
 				t.Fatalf("expected %q to be refused for ca-clean, got %v", p, resp)
@@ -153,7 +161,7 @@ func TestRole_CleanOperationsRejectBroadPatterns(t *testing.T) {
 		})
 	}
 
-	narrow := []string{"*.ci.example.com", "web*.example.com", "web1.example.com"}
+	narrow := []string{"*.ci.example.com", "web*.example.com", "web1.example.com", "[a-c]*.example.com", "web?.EXAMPLE.com"}
 	for _, p := range narrow {
 		t.Run(p, func(t *testing.T) {
 			b, s := getTestBackend(t)
@@ -161,6 +169,7 @@ func TestRole_CleanOperationsRejectBroadPatterns(t *testing.T) {
 				"operations":        "clean,deactivate",
 				"backends":          "pdb-a",
 				"certname_patterns": p,
+				"ttl":               "5m",
 			})
 			if resp != nil && resp.IsError() {
 				t.Fatalf("expected %q to be accepted for clean, got %v", p, resp)
@@ -193,5 +202,35 @@ func TestRole_UpdateRevalidatesMergedRole(t *testing.T) {
 	}
 	if strings.Join(role.Operations, ",") != "deactivate" || strings.Join(role.Backends, ",") != "pdb-b" || role.TTL.Minutes() != 15 {
 		t.Fatalf("unexpected role after partial update: %+v", role)
+	}
+}
+
+func TestRole_TTLBoundByConfiguredMaxTokenTTL(t *testing.T) {
+	b, s := getTestBackend(t)
+	resp, err := b.HandleRequest(context.Background(), &logical.Request{
+		Operation: logical.CreateOperation,
+		Path:      "config",
+		Storage:   s,
+		Data: map[string]interface{}{
+			"base_url":      "https://pdbmux.example.com",
+			"admin_token":   "x",
+			"max_token_ttl": "1h",
+		},
+	})
+	if err != nil || (resp != nil && resp.IsError()) {
+		t.Fatalf("write config: err=%v resp=%v", err, resp)
+	}
+
+	data := map[string]interface{}{
+		"operations": "deactivate", "backends": "pdb-a", "certname_patterns": "*", "ttl": "2h",
+	}
+	resp = writeRole(t, b, s, logical.CreateOperation, "r", data)
+	if resp == nil || !resp.IsError() || !strings.Contains(resp.Data["error"].(string), "max_token_ttl (1h0m0s)") {
+		t.Fatalf("expected ttl above the configured max_token_ttl refused, got %v", resp)
+	}
+
+	data["ttl"] = "1h"
+	if resp := writeRole(t, b, s, logical.CreateOperation, "r", data); resp != nil && resp.IsError() {
+		t.Fatalf("expected ttl equal to max_token_ttl accepted, got %v", resp)
 	}
 }

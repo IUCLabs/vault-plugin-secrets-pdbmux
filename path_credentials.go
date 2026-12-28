@@ -2,7 +2,9 @@ package pdbmux
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -112,10 +114,14 @@ func (b *pdbmuxBackend) mintToken(ctx context.Context, req *logical.Request, rol
 	if err != nil {
 		return nil, err
 	}
+	config, err := getConfig(ctx, req.Storage)
+	if err != nil {
+		return nil, err
+	}
 
-	ttl, maxTTL := b.resolveTTLs(role)
+	ttl := b.resolveTTL(role, config.maxTokenTTL())
 	if ttl < time.Second {
-		return nil, fmt.Errorf("effective ttl %s is below pdbmux's 1s minimum", ttl)
+		return logical.ErrorResponse("effective ttl %s is below pdbmux's 1s minimum", ttl), nil
 	}
 
 	if label == "" {
@@ -126,6 +132,7 @@ func (b *pdbmuxBackend) mintToken(ctx context.Context, req *logical.Request, rol
 		label = fmt.Sprintf("vault-%s-%s", roleName, suffix[:8])
 	}
 
+	now := time.Now()
 	minted, err := client.MintToken(ctx, mintTokenRequest{
 		Subject:          subject,
 		Operations:       role.Operations,
@@ -135,12 +142,24 @@ func (b *pdbmuxBackend) mintToken(ctx context.Context, req *logical.Request, rol
 		TTLSeconds:       int64(ttl / time.Second),
 	})
 	if err != nil {
+		var apiErr *apiError
+		if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
+			apiErr.StatusCode != http.StatusUnauthorized && apiErr.StatusCode != http.StatusForbidden {
+			return logical.ErrorResponse("pdbmux refused the mint request (%d): %s", apiErr.StatusCode, apiErr.Body), nil
+		}
 		return nil, fmt.Errorf("minting pdbmux token: %w", err)
 	}
 
-	expiresAt := time.Now().Add(ttl)
-	if minted.ExpiresAt != nil {
+	expiresAt := now.Add(ttl)
+	if minted.ExpiresAt != nil && minted.ExpiresAt.Before(expiresAt) {
 		expiresAt = *minted.ExpiresAt
+	}
+	lifetime := expiresAt.Sub(time.Now()).Truncate(time.Second)
+	if lifetime < time.Second {
+		if rerr := client.RevokeToken(ctx, minted.ID); rerr != nil {
+			b.Logger().Warn("revoking an already-expiring pdbmux token failed", "id", minted.ID, "error", rerr)
+		}
+		return nil, fmt.Errorf("pdbmux token %s expires at %s, before a lease could be issued", minted.ID, expiresAt.Format(time.RFC3339))
 	}
 
 	internal := map[string]interface{}{
@@ -159,29 +178,27 @@ func (b *pdbmuxBackend) mintToken(ctx context.Context, req *logical.Request, rol
 		"expires_at":        expiresAt.Format(time.RFC3339),
 	}
 
+	// pdbmux fixes the expiry at mint and never extends it, so the lease is
+	// not renewable and MaxTTL pins any recomputation to that expiry.
 	resp := b.Secret(pdbmuxTokenType).Response(external, internal)
-	resp.Secret.TTL = ttl
-	resp.Secret.MaxTTL = maxTTL
-	resp.Secret.Renewable = true
+	resp.Secret.TTL = lifetime
+	resp.Secret.MaxTTL = lifetime
+	resp.Secret.Renewable = false
 
 	return resp, nil
 }
 
-// resolveTTLs clamps the role's TTL/MaxTTL against the mount and system limits.
-func (b *pdbmuxBackend) resolveTTLs(role *pdbmuxRole) (ttl, maxTTL time.Duration) {
-	sysMaxTTL := b.System().MaxLeaseTTL()
-
-	maxTTL = role.MaxTTL
-	if maxTTL <= 0 || maxTTL > sysMaxTTL {
-		maxTTL = sysMaxTTL
-	}
-
-	ttl = role.TTL
+// resolveTTL clamps the role's TTL against its max_ttl, the mount/system max
+// lease TTL and pdbmux's max_token_ttl.
+func (b *pdbmuxBackend) resolveTTL(role *pdbmuxRole, maxTokenTTL time.Duration) time.Duration {
+	ttl := role.TTL
 	if ttl <= 0 {
 		ttl = b.System().DefaultLeaseTTL()
 	}
-	if ttl > maxTTL {
-		ttl = maxTTL
+	for _, limit := range []time.Duration{role.MaxTTL, b.System().MaxLeaseTTL(), maxTokenTTL} {
+		if limit > 0 && ttl > limit {
+			ttl = limit
+		}
 	}
-	return ttl, maxTTL
+	return ttl
 }

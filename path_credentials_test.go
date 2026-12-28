@@ -3,10 +3,12 @@ package pdbmux
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/logical"
 )
 
@@ -88,7 +90,8 @@ func TestCredentials_MintPayloadAndRevoke(t *testing.T) {
 	if resp.Data["subject"] != req.Subject || resp.Data["label"] != req.Label {
 		t.Fatalf("response does not echo subject/label: %v", resp.Data)
 	}
-	if resp.Secret.TTL != 15*time.Minute || resp.Secret.MaxTTL != time.Hour || !resp.Secret.Renewable {
+	if resp.Secret.TTL < 15*time.Minute-2*time.Second || resp.Secret.TTL > 15*time.Minute ||
+		resp.Secret.MaxTTL != resp.Secret.TTL || resp.Secret.Renewable {
 		t.Fatalf("unexpected lease: ttl=%s max=%s renewable=%v", resp.Secret.TTL, resp.Secret.MaxTTL, resp.Secret.Renewable)
 	}
 	id := resp.Data["id"].(string)
@@ -191,7 +194,7 @@ func TestCredentials_UnknownRole(t *testing.T) {
 func TestCredentials_NotConfigured(t *testing.T) {
 	b, s := getTestBackend(t)
 	createRole(t, b, s, "decomm", map[string]interface{}{
-		"operations": "deactivate", "backends": "pdb-a", "certname_patterns": "*",
+		"operations": "deactivate", "backends": "pdb-a", "certname_patterns": "*", "ttl": "5m",
 	})
 	_, err := b.HandleRequest(context.Background(), &logical.Request{
 		Operation: logical.ReadOperation,
@@ -208,31 +211,102 @@ func TestCredentials_PdbmuxRejectionSurfaces(t *testing.T) {
 	createRole(t, b, s, "unknown-backend", map[string]interface{}{
 		"operations": "deactivate", "backends": "pdb-z", "certname_patterns": "*", "ttl": "5m",
 	})
-	_, err := b.HandleRequest(context.Background(), &logical.Request{
+	resp, err := b.HandleRequest(context.Background(), &logical.Request{
 		Operation: logical.ReadOperation,
 		Path:      "creds/unknown-backend",
 		Storage:   s,
 	})
-	if err == nil || !strings.Contains(err.Error(), "400") || !strings.Contains(err.Error(), "backends must be") {
-		t.Fatalf("expected pdbmux's 400 reason surfaced, got %v", err)
+	if err != nil || resp == nil || !resp.IsError() {
+		t.Fatalf("expected pdbmux's 400 as an error response, got err=%v resp=%v", err, resp)
+	}
+	if msg := resp.Data["error"].(string); !strings.Contains(msg, "400") || !strings.Contains(msg, "backends must be") {
+		t.Fatalf("expected pdbmux's 400 reason surfaced, got %q", msg)
 	}
 	if m.activeCount() != 0 {
 		t.Fatalf("expected no token minted, got %d", m.activeCount())
 	}
 }
 
+func TestCredentials_PdbmuxServerErrorIsInternal(t *testing.T) {
+	b, s, m := setupDecomm(t)
+	m.failWith(http.StatusBadGateway)
+	resp, err := b.HandleRequest(context.Background(), &logical.Request{
+		Operation: logical.ReadOperation,
+		Path:      "creds/decomm",
+		Storage:   s,
+	})
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("expected a 502 to surface as an internal error, got err=%v resp=%v", err, resp)
+	}
+}
+
 func TestCredentials_TTLClampedToMaxTTL(t *testing.T) {
 	b, s, m := setupDecomm(t)
-	createRole(t, b, s, "short", map[string]interface{}{
-		"operations": "deactivate", "backends": "pdb-a", "certname_patterns": "*", "max_ttl": "2h",
-	})
-	resp := readCreds(t, b, s, &logical.Request{Path: "creds/short"})
-	if resp.Secret.TTL != 2*time.Hour || m.lastRequest.TTLSeconds != 7200 {
-		t.Fatalf("expected ttl clamped to 2h, got lease %s ttl_seconds %d", resp.Secret.TTL, m.lastRequest.TTLSeconds)
+	resp := readCreds(t, b, s, &logical.Request{})
+	if m.lastRequest.TTLSeconds != 900 || resp.Secret.TTL > 15*time.Minute {
+		t.Fatalf("expected role ttl 15m, got lease %s ttl_seconds %d", resp.Secret.TTL, m.lastRequest.TTLSeconds)
+	}
+
+	role, err := b.getRole(context.Background(), s, "decomm")
+	if err != nil {
+		t.Fatalf("getRole: %v", err)
+	}
+	role.TTL, role.MaxTTL = 3*time.Hour, 2*time.Hour
+	if err := setRole(context.Background(), s, "decomm", role); err != nil {
+		t.Fatalf("setRole: %v", err)
+	}
+	readCreds(t, b, s, &logical.Request{})
+	if m.lastRequest.TTLSeconds != 7200 {
+		t.Fatalf("expected ttl clamped to max_ttl 2h, got ttl_seconds %d", m.lastRequest.TTLSeconds)
 	}
 }
 
-func TestCredentials_RenewCappedAtTokenExpiry(t *testing.T) {
+func TestCredentials_TTLClampedToMaxTokenTTL(t *testing.T) {
+	b, s, m := setupDecomm(t)
+	createRole(t, b, s, "long", map[string]interface{}{
+		"operations": "deactivate", "backends": "pdb-a", "certname_patterns": "*", "ttl": "20h",
+	})
+	resp, err := b.HandleRequest(context.Background(), &logical.Request{
+		Operation: logical.UpdateOperation,
+		Path:      "config",
+		Storage:   s,
+		Data:      map[string]interface{}{"max_token_ttl": "1h"},
+	})
+	if err != nil || (resp != nil && resp.IsError()) {
+		t.Fatalf("lower max_token_ttl: err=%v resp=%v", err, resp)
+	}
+	m.setMaxTTL(time.Hour)
+
+	creds := readCreds(t, b, s, &logical.Request{Path: "creds/long"})
+	if creds.IsError() || m.lastRequest.TTLSeconds != 3600 {
+		t.Fatalf("expected ttl clamped to max_token_ttl 1h, got ttl_seconds %d (%v)", m.lastRequest.TTLSeconds, creds)
+	}
+}
+
+func TestCredentials_LeaseNotRenewableAndBoundedByExpiry(t *testing.T) {
+	b, s, _ := setupDecomm(t)
+	resp := readCreds(t, b, s, &logical.Request{})
+	if resp.Secret.Renewable {
+		t.Fatal("expected a non-renewable lease")
+	}
+	expiresAt, err := time.Parse(time.RFC3339, resp.Data["expires_at"].(string))
+	if err != nil {
+		t.Fatalf("parse expires_at: %v", err)
+	}
+
+	issueTime := time.Now()
+	for _, increment := range []time.Duration{0, time.Hour, 48 * time.Hour} {
+		ttl, _, err := framework.CalculateTTL(b.System(), increment, resp.Secret.TTL, 0, resp.Secret.MaxTTL, 0, issueTime)
+		if err != nil {
+			t.Fatalf("CalculateTTL(increment=%s): %v", increment, err)
+		}
+		if end := issueTime.Truncate(time.Second).Add(ttl); end.After(expiresAt) {
+			t.Fatalf("increment %s: lease ends %s, after the token expiry %s", increment, end, expiresAt)
+		}
+	}
+}
+
+func TestCredentials_RenewRefused(t *testing.T) {
 	b, s, _ := setupDecomm(t)
 	resp := readCreds(t, b, s, &logical.Request{})
 
@@ -242,43 +316,42 @@ func TestCredentials_RenewCappedAtTokenExpiry(t *testing.T) {
 		Storage:   s,
 		Secret:    resp.Secret,
 	})
-	if err != nil || renewResp == nil || renewResp.Secret == nil {
-		t.Fatalf("renew: err=%v resp=%v", err, renewResp)
-	}
-	if renewResp.Secret.TTL <= 0 || renewResp.Secret.TTL > 15*time.Minute {
-		t.Fatalf("expected renewed TTL within (0, 15m], got %s", renewResp.Secret.TTL)
-	}
-
-	resp.Secret.InternalData["expires_at"] = time.Now().Add(2 * time.Minute).Format(time.RFC3339)
-	renewResp, err = b.HandleRequest(context.Background(), &logical.Request{
-		Operation: logical.RenewOperation,
-		Path:      "creds/decomm",
-		Storage:   s,
-		Secret:    resp.Secret,
-	})
-	if err != nil {
-		t.Fatalf("renew: %v", err)
-	}
-	if renewResp.Secret.TTL <= 0 || renewResp.Secret.TTL > 2*time.Minute {
-		t.Fatalf("expected renewed TTL capped at the remaining 2m, got %s", renewResp.Secret.TTL)
+	if err == nil || renewResp == nil || !renewResp.IsError() ||
+		!strings.Contains(renewResp.Data["error"].(string), "not renewable") {
+		t.Fatalf("expected renewal refused, got err=%v resp=%v", err, renewResp)
 	}
 }
 
-func TestCredentials_RenewExpiredTokenNotExtended(t *testing.T) {
-	b, s, _ := setupDecomm(t)
+func TestCredentials_RevokeAfterExpirySkipsPdbmux(t *testing.T) {
+	b, s, m := setupDecomm(t)
 	resp := readCreds(t, b, s, &logical.Request{})
 	resp.Secret.InternalData["expires_at"] = time.Now().Add(-time.Minute).Format(time.RFC3339)
+	m.failWith(http.StatusServiceUnavailable)
 
-	renewResp, err := b.HandleRequest(context.Background(), &logical.Request{
-		Operation: logical.RenewOperation,
+	if _, err := b.HandleRequest(context.Background(), &logical.Request{
+		Operation: logical.RevokeOperation,
 		Path:      "creds/decomm",
 		Storage:   s,
 		Secret:    resp.Secret,
-	})
-	if err != nil {
-		t.Fatalf("renew: %v", err)
+	}); err != nil {
+		t.Fatalf("expected an expired lease to revoke without pdbmux, got %v", err)
 	}
-	if renewResp.Secret.TTL != 0 {
-		t.Fatalf("expected an expired token not to be extended, got TTL %s", renewResp.Secret.TTL)
+	if len(m.revoked) != 0 {
+		t.Fatalf("expected no pdbmux revoke call, got %v", m.revoked)
+	}
+}
+
+func TestCredentials_RevokeBeforeExpiryFailsOnError(t *testing.T) {
+	b, s, m := setupDecomm(t)
+	resp := readCreds(t, b, s, &logical.Request{})
+	m.failWith(http.StatusServiceUnavailable)
+
+	if _, err := b.HandleRequest(context.Background(), &logical.Request{
+		Operation: logical.RevokeOperation,
+		Path:      "creds/decomm",
+		Storage:   s,
+		Secret:    resp.Secret,
+	}); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("expected the revoke to fail so Vault retries, got %v", err)
 	}
 }

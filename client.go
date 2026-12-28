@@ -29,8 +29,9 @@ func newClient(config *pdbmuxConfig) (*pdbmuxClient, error) {
 	if config == nil {
 		return nil, errors.New("pdbmux client configuration is nil")
 	}
-	if config.BaseURL == "" {
-		return nil, errors.New("base_url is required")
+	baseURL, err := validateBaseURL(config.BaseURL, config.AllowInsecureHTTP)
+	if err != nil {
+		return nil, err
 	}
 	if config.AdminToken == "" {
 		return nil, errors.New("admin_token is required")
@@ -51,10 +52,44 @@ func newClient(config *pdbmuxConfig) (*pdbmuxClient, error) {
 	}
 
 	return &pdbmuxClient{
-		baseURL:    strings.TrimRight(config.BaseURL, "/"),
+		baseURL:    baseURL,
 		adminToken: config.AdminToken,
 		httpClient: &http.Client{Timeout: timeout, Transport: transport},
 	}, nil
+}
+
+func validateBaseURL(raw string, allowInsecureHTTP bool) (string, error) {
+	if raw == "" {
+		return "", errors.New("base_url is required")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("base_url is not a valid URL: %w", err)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !allowInsecureHTTP {
+			return "", errors.New("base_url must use https (set allow_insecure_http=true to permit http)")
+		}
+	default:
+		return "", fmt.Errorf("base_url scheme must be https, got %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return "", errors.New("base_url must include a host")
+	}
+	return strings.TrimRight(raw, "/"), nil
+}
+
+// apiError is a non-2xx answer from pdbmux.
+type apiError struct {
+	Method, Path string
+	StatusCode   int
+	Body         string
+}
+
+func (e *apiError) Error() string {
+	return fmt.Sprintf("pdbmux %s %s returned %d: %s", e.Method, e.Path, e.StatusCode, e.Body)
 }
 
 // mintTokenRequest mirrors pdbmux's adminMintRequest exactly: pdbmux rejects
@@ -126,7 +161,7 @@ func (c *pdbmuxClient) do(ctx context.Context, method, path string, payload, out
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("pdbmux %s %s returned %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return &apiError{Method: method, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(respBody))}
 	}
 
 	if out == nil {

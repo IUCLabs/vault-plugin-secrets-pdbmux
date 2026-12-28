@@ -25,8 +25,8 @@ $ vault write pdbmux/creds/decomm-ci label="INC-1234"
 Key                  Value
 ---                  -----
 lease_id             pdbmux/creds/decomm-ci/AbC...
-lease_duration       15m
-lease_renewable      true
+lease_duration       14m59s
+lease_renewable      false
 backends             [pdb-a pdb-b]
 certname_patterns    [*.ci.example.com]
 expires_at           2026-01-01T12:15:00Z
@@ -59,19 +59,18 @@ stays within pdbmux's 256-byte limit. pdbmux logs the subject on every mint.
 
 ## Renewal
 
-The token's expiry is fixed in pdbmux when it is minted, and pdbmux does not
-extend issued tokens. Renewing the lease therefore never goes past
-`expires_at`: the new TTL is capped at the time remaining, and an expired
-token is not renewed. Mint a new token for longer access.
-
-```sh
-vault lease renew pdbmux/creds/decomm-ci/AbC...
-```
+Leases are not renewable. The token's expiry is fixed in pdbmux when it is
+minted and pdbmux never extends it, so the lease is issued with
+`renewable=false` and a max TTL that ends at or before `expires_at`. The lease
+duration may be a second shorter than the role's `ttl`. Read `creds/<name>`
+again for longer access.
 
 ## Revocation
 
 Revoking the lease revokes the token in pdbmux
-(`DELETE /api/admin/tokens/{id}`, idempotent):
+(`DELETE /api/admin/tokens/{id}`, idempotent). Before `expires_at`, a failed
+pdbmux call fails the revocation so Vault retries it. After `expires_at` the
+token is already dead in pdbmux, so the lease is revoked without calling it.
 
 ```sh
 vault lease revoke pdbmux/creds/decomm-ci/AbC...

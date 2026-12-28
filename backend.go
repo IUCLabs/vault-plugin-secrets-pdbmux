@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	goversion "github.com/hashicorp/go-version"
 	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/logical"
 )
@@ -16,16 +17,35 @@ type pdbmuxBackend struct {
 	client *pdbmuxClient
 }
 
-// Factory returns a configured pdbmux secrets backend.
+// Factory returns a configured pdbmux secrets backend that reports no version.
 func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
-	b := backend()
-	if err := b.Setup(ctx, conf); err != nil {
-		return nil, err
-	}
-	return b, nil
+	return NewFactory("")(ctx, conf)
 }
 
-func backend() *pdbmuxBackend {
+// NewFactory returns a Factory whose backend self-reports version to Vault.
+// Vault adopts a self-reported version on unversioned registration and refuses
+// one that is not semver, so anything else (e.g. "dev") is reported as empty.
+func NewFactory(version string) logical.Factory {
+	return func(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
+		b := backend(runningVersion(version))
+		if err := b.Setup(ctx, conf); err != nil {
+			return nil, err
+		}
+		return b, nil
+	}
+}
+
+func runningVersion(v string) string {
+	if v == "" {
+		return ""
+	}
+	if _, err := goversion.NewSemver(v); err != nil {
+		return ""
+	}
+	return v
+}
+
+func backend(version string) *pdbmuxBackend {
 	b := &pdbmuxBackend{}
 
 	b.Backend = &framework.Backend{
@@ -48,8 +68,9 @@ func backend() *pdbmuxBackend {
 		Secrets: []*framework.Secret{
 			b.pdbmuxToken(),
 		},
-		Invalidate:  b.invalidate,
-		WALRollback: nil,
+		Invalidate:     b.invalidate,
+		WALRollback:    nil,
+		RunningVersion: version,
 	}
 
 	return b

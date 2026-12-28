@@ -47,6 +47,7 @@ type mockPdbmux struct {
 	adminToken string
 	backends   []string
 	maxTTL     time.Duration
+	failStatus int
 
 	authHeaders []string
 	lastRequest mintTokenRequest
@@ -76,13 +77,30 @@ func (m *mockPdbmux) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		m.authHeaders = append(m.authHeaders, r.Header.Get("Authorization"))
+		failStatus := m.failStatus
 		m.mu.Unlock()
+		if failStatus != 0 {
+			http.Error(w, http.StatusText(failStatus), failStatus)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer "+m.adminToken {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (m *mockPdbmux) failWith(status int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.failStatus = status
+}
+
+func (m *mockPdbmux) setMaxTTL(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.maxTTL = d
 }
 
 func (m *mockPdbmux) activeCount() int {
@@ -176,8 +194,9 @@ func writeTestConfig(t *testing.T, b *pdbmuxBackend, s logical.Storage, baseURL,
 		Path:      "config",
 		Storage:   s,
 		Data: map[string]interface{}{
-			"base_url":    baseURL,
-			"admin_token": adminToken,
+			"base_url":            baseURL,
+			"admin_token":         adminToken,
+			"allow_insecure_http": true,
 		},
 	})
 	if err != nil || (resp != nil && resp.IsError()) {
@@ -220,5 +239,26 @@ func TestBackend_ConfigChangeRebuildsClient(t *testing.T) {
 	writeTestConfig(t, b, s, m.server.URL, m.adminToken)
 	if resp, err := read(); err != nil || resp == nil || resp.Secret == nil {
 		t.Fatalf("expected mint to succeed after the config update: err=%v resp=%v", err, resp)
+	}
+}
+
+func TestNewFactory_RunningVersion(t *testing.T) {
+	cases := map[string]string{
+		"":                    "",
+		"dev":                 "",
+		"2d02c72":             "",
+		"v1.2.3":              "v1.2.3",
+		"v0.1.0-3-gabc-dirty": "v0.1.0-3-gabc-dirty",
+	}
+	for in, want := range cases {
+		conf := logical.TestBackendConfig()
+		conf.StorageView = &logical.InmemStorage{}
+		b, err := NewFactory(in)(context.Background(), conf)
+		if err != nil {
+			t.Fatalf("NewFactory(%q): %v", in, err)
+		}
+		if got := b.(*pdbmuxBackend).RunningVersion; got != want {
+			t.Fatalf("NewFactory(%q) RunningVersion = %q, want %q", in, got, want)
+		}
 	}
 }

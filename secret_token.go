@@ -40,6 +40,12 @@ func (b *pdbmuxBackend) tokenRevoke(ctx context.Context, req *logical.Request, _
 		return nil, errors.New("secret internal id data is not a string")
 	}
 
+	// pdbmux already refuses an expired token; skipping the call lets the lease
+	// clear even when pdbmux or the config is gone.
+	if tokenExpired(req.Secret) {
+		return nil, nil
+	}
+
 	client, err := b.getClient(ctx, req.Storage)
 	if err != nil {
 		return nil, err
@@ -51,51 +57,18 @@ func (b *pdbmuxBackend) tokenRevoke(ctx context.Context, req *logical.Request, _
 	return nil, nil
 }
 
-// tokenRenew honours the role max_ttl but never extends the lease past the
-// token's fixed pdbmux expiry.
-func (b *pdbmuxBackend) tokenRenew(ctx context.Context, req *logical.Request, _ *framework.FieldData) (*logical.Response, error) {
-	resp := &logical.Response{Secret: req.Secret}
+// tokenRenew refuses: leases are issued non-renewable, so Vault should never
+// call this, but a renewal must not outlive the token's fixed pdbmux expiry.
+func (b *pdbmuxBackend) tokenRenew(_ context.Context, _ *logical.Request, _ *framework.FieldData) (*logical.Response, error) {
+	return logical.ErrorResponse("pdbmux tokens are not renewable; read creds again"), logical.ErrInvalidRequest
+}
 
-	rawRole, ok := req.Secret.InternalData["role"]
+// tokenExpired reports whether the token's recorded pdbmux expiry has passed.
+func tokenExpired(secret *logical.Secret) bool {
+	raw, ok := secret.InternalData["expires_at"].(string)
 	if !ok {
-		return nil, errors.New("secret is missing internal role data")
+		return false
 	}
-	roleName, ok := rawRole.(string)
-	if !ok {
-		return nil, errors.New("secret internal role data is not a string")
-	}
-
-	role, err := b.getRole(ctx, req.Storage, roleName)
-	if err != nil {
-		return nil, err
-	}
-	if role == nil {
-		return nil, fmt.Errorf("role %q no longer exists; cannot renew", roleName)
-	}
-
-	remaining := time.Duration(-1)
-	if rawExp, ok := req.Secret.InternalData["expires_at"].(string); ok {
-		if expiresAt, err := time.Parse(time.RFC3339, rawExp); err == nil {
-			remaining = time.Until(expiresAt)
-		}
-	}
-
-	if remaining <= 0 {
-		resp.Secret.TTL = 0
-		return resp, nil
-	}
-
-	ttl := role.TTL
-	if ttl <= 0 {
-		ttl = req.Secret.TTL
-	}
-	if ttl <= 0 || ttl > remaining {
-		ttl = remaining
-	}
-	resp.Secret.TTL = ttl
-	if role.MaxTTL > 0 {
-		resp.Secret.MaxTTL = role.MaxTTL
-	}
-
-	return resp, nil
+	expiresAt, err := time.Parse(time.RFC3339, raw)
+	return err == nil && !time.Now().Before(expiresAt)
 }

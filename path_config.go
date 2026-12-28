@@ -3,18 +3,34 @@ package pdbmux
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/logical"
 )
 
-const configStoragePath = "config"
+const (
+	configStoragePath = "config"
+	// defaultMaxTokenTTL mirrors pdbmux's own max_token_ttl default.
+	defaultMaxTokenTTL = 24 * time.Hour
+)
 
 type pdbmuxConfig struct {
-	BaseURL               string `json:"base_url"`
-	AdminToken            string `json:"admin_token"`
-	CACert                string `json:"ca_cert"`
-	RequestTimeoutSeconds int    `json:"request_timeout_seconds"`
+	BaseURL               string        `json:"base_url"`
+	AdminToken            string        `json:"admin_token"`
+	CACert                string        `json:"ca_cert"`
+	RequestTimeoutSeconds int           `json:"request_timeout_seconds"`
+	AllowInsecureHTTP     bool          `json:"allow_insecure_http"`
+	MaxTokenTTL           time.Duration `json:"max_token_ttl"`
+}
+
+// maxTokenTTL is the configured cap, or pdbmux's default when unset (nil
+// config included).
+func (c *pdbmuxConfig) maxTokenTTL() time.Duration {
+	if c == nil || c.MaxTokenTTL <= 0 {
+		return defaultMaxTokenTTL
+	}
+	return c.MaxTokenTTL
 }
 
 func pathConfig(b *pdbmuxBackend) *framework.Path {
@@ -53,6 +69,16 @@ func pathConfig(b *pdbmuxBackend) *framework.Path {
 				Type:        framework.TypeInt,
 				Description: "HTTP timeout in seconds for calls to the pdbmux admin API (default 30).",
 				Default:     30,
+			},
+			"allow_insecure_http": {
+				Type:        framework.TypeBool,
+				Description: "Permit an http:// base_url. The admin token and minted tokens then cross the network in clear text.",
+				Default:     false,
+			},
+			"max_token_ttl": {
+				Type:        framework.TypeDurationSecond,
+				Description: "pdbmux's max_token_ttl. Role ttl/max_ttl above it are refused and minted TTLs are clamped to it (default 24h).",
+				Default:     int(defaultMaxTokenTTL / time.Second),
 			},
 		},
 		Operations: map[logical.Operation]framework.OperationHandler{
@@ -98,6 +124,8 @@ func (b *pdbmuxBackend) pathConfigRead(ctx context.Context, req *logical.Request
 			"base_url":                config.BaseURL,
 			"ca_cert":                 config.CACert,
 			"request_timeout_seconds": config.RequestTimeoutSeconds,
+			"allow_insecure_http":     config.AllowInsecureHTTP,
+			"max_token_ttl":           int64(config.maxTokenTTL() / time.Second),
 		},
 	}, nil
 }
@@ -129,11 +157,20 @@ func (b *pdbmuxBackend) pathConfigWrite(ctx context.Context, req *logical.Reques
 		config.RequestTimeoutSeconds = data.Get("request_timeout_seconds").(int)
 	}
 
-	if config.BaseURL == "" {
-		return logical.ErrorResponse("base_url is required"), nil
+	if v, ok := data.GetOk("allow_insecure_http"); ok {
+		config.AllowInsecureHTTP = v.(bool)
 	}
-	if config.AdminToken == "" {
-		return logical.ErrorResponse("admin_token is required"), nil
+	if v, ok := data.GetOk("max_token_ttl"); ok {
+		config.MaxTokenTTL = time.Duration(v.(int)) * time.Second
+		if config.MaxTokenTTL < time.Second {
+			return logical.ErrorResponse("max_token_ttl must be at least 1s"), nil
+		}
+	} else if config.MaxTokenTTL <= 0 {
+		config.MaxTokenTTL = defaultMaxTokenTTL
+	}
+
+	if _, err := newClient(config); err != nil {
+		return logical.ErrorResponse(err.Error()), nil
 	}
 
 	entry, err := logical.StorageEntryJSON(configStoragePath, config)

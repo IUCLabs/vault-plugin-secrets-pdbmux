@@ -20,13 +20,14 @@ const (
 	maxLabelLength    = 256
 )
 
-// The validation below mirrors pdbmux's admin.go/auth.go so a role pdbmux
-// would refuse is rejected at write instead of at mint.
+// The scope validation below mirrors pdbmux's validateMint (admin.go) and
+// certname check (auth.go), so a role pdbmux would refuse is rejected at write
+// instead of at mint. Backend names are only checked by pdbmux.
 var (
-	knownOperations = []string{"ca-clean", "clean", "deactivate", "delete"}
-	cleanOperations = []string{"ca-clean", "clean"}
-	cleanProbeNames = []string{"a", "zz.invalid", "x.y.z.example"}
-	certnameRE      = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$`)
+	knownOperations   = []string{"ca-clean", "clean", "deactivate", "delete"}
+	cleanOperations   = []string{"ca-clean", "clean"}
+	certnameRE        = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$`)
+	certnamePatternRE = regexp.MustCompile(`^[a-z0-9._*?\[\]\\!^-]+$`)
 )
 
 type pdbmuxRole struct {
@@ -91,8 +92,8 @@ func validateCertnamePatterns(in []string) ([]string, error) {
 		lowered[i] = strings.ToLower(p)
 	}
 	return normaliseSet("certname_patterns", lowered, func(p string) error {
-		if strings.Contains(p, "/") {
-			return fmt.Errorf("certname pattern %q must not contain '/'", p)
+		if !certnamePatternRE.MatchString(p) {
+			return fmt.Errorf(`certname pattern %q may only contain a-z, 0-9, '.', '_', '-' and the glob characters *?[]\!^`, p)
 		}
 		if _, err := path.Match(p, ""); err != nil {
 			return fmt.Errorf("certname pattern %q is not a valid glob", p)
@@ -106,8 +107,8 @@ func validCertname(name string) bool {
 }
 
 // cleanSafePattern reports whether p is narrow enough to carry ca-clean or
-// clean: a literal certname, or a glob ending in a literal domain of at least
-// two labels that matches none of cleanProbeNames.
+// clean: a literal certname, or a glob whose text after the last
+// metacharacter is a literal domain of at least two labels (".example.com").
 func cleanSafePattern(p string) bool {
 	last := strings.LastIndexAny(p, `*?[]\`)
 	if last < 0 {
@@ -126,11 +127,6 @@ func cleanSafePattern(p string) bool {
 			return false
 		}
 	}
-	for _, n := range cleanProbeNames {
-		if ok, err := path.Match(p, n); err == nil && ok {
-			return false
-		}
-	}
 	return true
 }
 
@@ -142,7 +138,7 @@ func validateLabel(label string) (string, error) {
 	return label, nil
 }
 
-func (r *pdbmuxRole) validate() error {
+func (r *pdbmuxRole) validate(maxTokenTTL time.Duration) error {
 	if len(r.Operations) == 0 {
 		return errors.New("operations must be a non-empty subset of " + strings.Join(knownOperations, ", "))
 	}
@@ -159,8 +155,20 @@ func (r *pdbmuxRole) validate() error {
 			}
 		}
 	}
+	if r.TTL <= 0 {
+		return errors.New("ttl is required and must be greater than zero")
+	}
+	if r.MaxTTL < 0 {
+		return errors.New("max_ttl must not be negative")
+	}
 	if r.MaxTTL != 0 && r.TTL > r.MaxTTL {
 		return errors.New("ttl must not be greater than max_ttl")
+	}
+	if r.TTL > maxTokenTTL {
+		return fmt.Errorf("ttl must not exceed the configured max_token_ttl (%s)", maxTokenTTL)
+	}
+	if r.MaxTTL > maxTokenTTL {
+		return fmt.Errorf("max_ttl must not exceed the configured max_token_ttl (%s)", maxTokenTTL)
 	}
 	return nil
 }
@@ -199,11 +207,12 @@ func pathRole(b *pdbmuxBackend) *framework.Path {
 			},
 			"ttl": {
 				Type:        framework.TypeDurationSecond,
-				Description: "Default lease TTL for tokens minted from this role.",
+				Description: "Lease TTL for tokens minted from this role, sent to pdbmux as ttl_seconds. Required; must not exceed the config's max_token_ttl.",
+				Required:    true,
 			},
 			"max_ttl": {
 				Type:        framework.TypeDurationSecond,
-				Description: "Maximum lease TTL for tokens minted from this role.",
+				Description: "Upper bound on ttl. Must not exceed the config's max_token_ttl. Leases are not renewable.",
 			},
 		},
 		Operations: map[logical.Operation]framework.OperationHandler{
@@ -311,7 +320,11 @@ func (b *pdbmuxBackend) pathRoleWrite(ctx context.Context, req *logical.Request,
 		role.MaxTTL = time.Duration(v.(int)) * time.Second
 	}
 
-	if err := role.validate(); err != nil {
+	config, err := getConfig(ctx, req.Storage)
+	if err != nil {
+		return nil, err
+	}
+	if err := role.validate(config.maxTokenTTL()); err != nil {
 		return logical.ErrorResponse(err.Error()), nil
 	}
 
