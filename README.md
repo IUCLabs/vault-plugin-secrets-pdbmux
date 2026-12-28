@@ -47,7 +47,7 @@ Install the Vault RPM or the OpenBao RPM, not both. Set the server's
 Vault: installs `/usr/libexec/vault-plugins/vault-plugin-secrets-pdbmux`.
 
 ```sh
-dnf install vault-plugin-secrets-pdbmux  # from a yum repo carrying it, or from the release:
+dnf install vault-plugin-secrets-pdbmux  # from artifactapi rpm-internal, or from the release:
 dnf install "$BASE/vault-plugin-secrets-pdbmux-$V-1.x86_64.rpm"
 
 SHA256=$(sha256sum /usr/libexec/vault-plugins/vault-plugin-secrets-pdbmux | cut -d' ' -f1)
@@ -56,7 +56,7 @@ SHA256=$(sha256sum /usr/libexec/vault-plugins/vault-plugin-secrets-pdbmux | cut 
 OpenBao: installs `/usr/libexec/openbao-plugins/vault-plugin-secrets-pdbmux`.
 
 ```sh
-dnf install openbao-plugin-secrets-pdbmux  # from a yum repo carrying it, or from the release:
+dnf install openbao-plugin-secrets-pdbmux  # from artifactapi rpm-internal, or from the release:
 dnf install "$BASE/openbao-plugin-secrets-pdbmux-$V-1.x86_64.rpm"
 
 SHA256=$(sha256sum /usr/libexec/openbao-plugins/vault-plugin-secrets-pdbmux | cut -d' ' -f1)
