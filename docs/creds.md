@@ -69,7 +69,8 @@ again for longer access.
 
 Revoking the lease revokes the token in pdbmux
 (`DELETE /api/admin/tokens/{id}`, idempotent). Before `expires_at`, a failed
-pdbmux call fails the revocation so Vault retries it. After `expires_at` the
+pdbmux call fails the revocation so Vault retries it. Once both the lease's
+`expires_at` and the expiry pdbmux reported at mint are more than 5s past, the
 token is already dead in pdbmux, so the lease is revoked without calling it.
 
 ```sh

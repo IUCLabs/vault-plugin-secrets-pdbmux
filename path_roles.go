@@ -18,6 +18,9 @@ import (
 const (
 	roleStoragePrefix = "role/"
 	maxLabelLength    = 256
+	// minTokenTTL leaves at least a whole second of lease after the lease
+	// duration is truncated to seconds.
+	minTokenTTL = 2 * time.Second
 )
 
 // The scope validation below mirrors pdbmux's validateMint (admin.go) and
@@ -158,6 +161,9 @@ func (r *pdbmuxRole) validate(maxTokenTTL time.Duration) error {
 	if r.TTL <= 0 {
 		return errors.New("ttl is required and must be greater than zero")
 	}
+	if r.TTL < minTokenTTL {
+		return fmt.Errorf("ttl must be at least %s", minTokenTTL)
+	}
 	if r.MaxTTL < 0 {
 		return errors.New("max_ttl must not be negative")
 	}
@@ -207,7 +213,7 @@ func pathRole(b *pdbmuxBackend) *framework.Path {
 			},
 			"ttl": {
 				Type:        framework.TypeDurationSecond,
-				Description: "Lease TTL for tokens minted from this role, sent to pdbmux as ttl_seconds. Required; must not exceed the config's max_token_ttl.",
+				Description: "Lease TTL for tokens minted from this role, sent to pdbmux as ttl_seconds. Required; at least 2s and at most the config's max_token_ttl.",
 				Required:    true,
 			},
 			"max_ttl": {

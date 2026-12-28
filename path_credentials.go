@@ -120,8 +120,8 @@ func (b *pdbmuxBackend) mintToken(ctx context.Context, req *logical.Request, rol
 	}
 
 	ttl := b.resolveTTL(role, config.maxTokenTTL())
-	if ttl < time.Second {
-		return logical.ErrorResponse("effective ttl %s is below pdbmux's 1s minimum", ttl), nil
+	if ttl < minTokenTTL {
+		return logical.ErrorResponse("effective ttl %s is below the %s minimum: it is the smallest of the role's ttl/max_ttl, the mount's max lease ttl, and the config's max_token_ttl", ttl, minTokenTTL), nil
 	}
 
 	if label == "" {
@@ -143,16 +143,21 @@ func (b *pdbmuxBackend) mintToken(ctx context.Context, req *logical.Request, rol
 	})
 	if err != nil {
 		var apiErr *apiError
-		if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
-			apiErr.StatusCode != http.StatusUnauthorized && apiErr.StatusCode != http.StatusForbidden {
+		// pdbmux answers 400 for a mint it refuses on its merits; any other
+		// status is an operator problem, not the caller's.
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
 			return logical.ErrorResponse("pdbmux refused the mint request (%d): %s", apiErr.StatusCode, apiErr.Body), nil
 		}
 		return nil, fmt.Errorf("minting pdbmux token: %w", err)
 	}
 
 	expiresAt := now.Add(ttl)
-	if minted.ExpiresAt != nil && minted.ExpiresAt.Before(expiresAt) {
-		expiresAt = *minted.ExpiresAt
+	pdbmuxExpiresAt := expiresAt
+	if minted.ExpiresAt != nil {
+		pdbmuxExpiresAt = *minted.ExpiresAt
+		if pdbmuxExpiresAt.Before(expiresAt) {
+			expiresAt = pdbmuxExpiresAt
+		}
 	}
 	lifetime := expiresAt.Sub(time.Now()).Truncate(time.Second)
 	if lifetime < time.Second {
@@ -163,9 +168,10 @@ func (b *pdbmuxBackend) mintToken(ctx context.Context, req *logical.Request, rol
 	}
 
 	internal := map[string]interface{}{
-		"id":         minted.ID,
-		"role":       roleName,
-		"expires_at": expiresAt.Format(time.RFC3339),
+		"id":                minted.ID,
+		"role":              roleName,
+		"expires_at":        expiresAt.Format(time.RFC3339Nano),
+		"pdbmux_expires_at": pdbmuxExpiresAt.Format(time.RFC3339Nano),
 	}
 	external := map[string]interface{}{
 		"token":             minted.Token,

@@ -25,8 +25,9 @@ func (b *pdbmuxBackend) pdbmuxToken() *framework.Secret {
 				Description: "The pdbmux token id (used for revocation).",
 			},
 		},
+		// No Renew: the framework then issues leases non-renewable and refuses
+		// renewal, as pdbmux never extends a token's expiry.
 		Revoke: b.tokenRevoke,
-		Renew:  b.tokenRenew,
 	}
 }
 
@@ -57,18 +58,26 @@ func (b *pdbmuxBackend) tokenRevoke(ctx context.Context, req *logical.Request, _
 	return nil, nil
 }
 
-// tokenRenew refuses: leases are issued non-renewable, so Vault should never
-// call this, but a renewal must not outlive the token's fixed pdbmux expiry.
-func (b *pdbmuxBackend) tokenRenew(_ context.Context, _ *logical.Request, _ *framework.FieldData) (*logical.Response, error) {
-	return logical.ErrorResponse("pdbmux tokens are not renewable; read creds again"), logical.ErrInvalidRequest
-}
+// revokeGrace covers clock skew between Vault and pdbmux.
+const revokeGrace = 5 * time.Second
 
-// tokenExpired reports whether the token's recorded pdbmux expiry has passed.
+// tokenExpired reports whether every recorded expiry, Vault's and pdbmux's
+// own, passed at least revokeGrace ago. Without a parseable expiry it reports
+// false so pdbmux is always called.
 func tokenExpired(secret *logical.Secret) bool {
-	raw, ok := secret.InternalData["expires_at"].(string)
-	if !ok {
-		return false
+	var latest time.Time
+	for _, key := range []string{"expires_at", "pdbmux_expires_at"} {
+		raw, ok := secret.InternalData[key].(string)
+		if !ok {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return false
+		}
+		if t.After(latest) {
+			latest = t
+		}
 	}
-	expiresAt, err := time.Parse(time.RFC3339, raw)
-	return err == nil && !time.Now().Before(expiresAt)
+	return !latest.IsZero() && !time.Now().Before(latest.Add(revokeGrace))
 }

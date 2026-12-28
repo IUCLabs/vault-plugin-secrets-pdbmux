@@ -122,6 +122,7 @@ func TestRole_Validation(t *testing.T) {
 		{"at in pattern", with("certname_patterns", "web@example.com"), "may only contain"},
 		{"missing ttl", with("ttl", nil), "ttl is required"},
 		{"zero ttl", with("ttl", "0"), "ttl is required"},
+		{"ttl below minimum", with("ttl", "1s"), "ttl must be at least 2s"},
 		{"ttl above max_token_ttl", with("ttl", "25h"), "max_token_ttl"},
 		{"max_ttl above max_token_ttl", with("max_ttl", "48h"), "max_token_ttl"},
 		{"bad glob", with("certname_patterns", "web[.example.com"), "not a valid glob"},

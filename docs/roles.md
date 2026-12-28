@@ -27,7 +27,7 @@ validated again.
 | `backends`          | list     | yes      | Comma-separated, non-empty list of pdbmux backend names. pdbmux refuses names it does not have configured at mint. |
 | `certname_patterns` | list     | yes      | Comma-separated, non-empty list of certname globs (`path.Match` syntax). Lower-cased on write, then limited to `a-z 0-9 . _ -` and the glob characters `* ? [ ] \ ! ^`. |
 | `label`             | string   | no       | Default label recorded on minted tokens (at most 256 bytes, no control characters). Empty generates `vault-<role>-<random>`. |
-| `ttl`               | duration | yes      | Token lifetime and lease TTL, sent to pdbmux as `ttl_seconds`. Must be greater than zero and at most the config's `max_token_ttl`. |
+| `ttl`               | duration | yes      | Token lifetime and lease TTL, sent to pdbmux as `ttl_seconds`. Must be at least `2s` and at most the config's `max_token_ttl`. |
 | `max_ttl`           | duration | no       | Upper bound on `ttl`. Must not be lower than `ttl` or above the config's `max_token_ttl`. |
 
 Unknown operations, empty lists and malformed globs are rejected when the role
@@ -40,7 +40,8 @@ pdbmux refuses `ttl_seconds` above its `max_token_ttl` (default `24h`), so
 `ttl` and `max_ttl` are checked on write against the config's `max_token_ttl`
 (`24h` when unset or when no config is written yet). If `max_token_ttl` is
 later lowered, mints clamp `ttl` to it. The mount's max lease TTL also clamps
-`ttl`.
+`ttl`; a mint whose clamped `ttl` falls below `2s` is refused before pdbmux is
+called.
 
 ### Examples
 
