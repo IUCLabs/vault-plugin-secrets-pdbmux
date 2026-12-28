@@ -121,7 +121,7 @@ func (b *pdbmuxBackend) mintToken(ctx context.Context, req *logical.Request, rol
 
 	ttl := b.resolveTTL(role, config.maxTokenTTL())
 	if ttl < minTokenTTL {
-		return logical.ErrorResponse("effective ttl %s is below the %s minimum (check the mount's max lease ttl)", ttl, minTokenTTL), nil
+		return logical.ErrorResponse("effective ttl %s is below the %s minimum: it is the smallest of the role's ttl/max_ttl, the mount's max lease ttl, and the config's max_token_ttl", ttl, minTokenTTL), nil
 	}
 
 	if label == "" {

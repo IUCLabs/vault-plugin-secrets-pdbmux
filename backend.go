@@ -2,6 +2,7 @@ package pdbmux
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -23,8 +24,8 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 }
 
 // NewFactory returns a Factory whose backend self-reports version to Vault.
-// The version is reported in Vault's canonical "vX.Y.Z" form; anything that is
-// not semver (e.g. "dev") is reported as empty.
+// The version is reported in Vault's canonical "vX.Y.Z" form; anything without
+// a full X.Y.Z core (e.g. "dev", a commit hash, "v1.2") is reported as empty.
 func NewFactory(version string) logical.Factory {
 	return func(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
 		b := backend(runningVersion(version))
@@ -35,8 +36,10 @@ func NewFactory(version string) logical.Factory {
 	}
 }
 
+var fullSemver = regexp.MustCompile(`^v?\d+\.\d+\.\d+([-+].*)?$`)
+
 func runningVersion(v string) string {
-	if v == "" {
+	if !fullSemver.MatchString(v) {
 		return ""
 	}
 	sv, err := goversion.NewSemver(v)

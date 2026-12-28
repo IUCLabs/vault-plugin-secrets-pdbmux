@@ -20,8 +20,9 @@ To manage the engine's mount, config, and roles from Terraform, use
 - Vault or OpenBao with external plugin support (built against Vault SDK
   v0.14.0; no other versions are tested in this repo)
 - A pdbmux instance with authenticated operations enabled (`database_url`, `token_pepper`, `admin_token`) and its admin bearer token
-- pdbmux at least the release containing [IUCLabs/pdbmux#3](https://github.com/IUCLabs/pdbmux/pull/3)
-  (auth hardening), whose mint validation (certname patterns, subject, label,
+- pdbmux from the first release containing
+  [IUCLabs/pdbmux#3](https://github.com/IUCLabs/pdbmux/pull/3) (auth
+  hardening; not released yet), whose mint validation (certname patterns, subject, label,
   ttl) the role checks in this engine match
 - Go 1.25+ to build from source
 
@@ -110,10 +111,14 @@ SHA256=$(curl -fsSL "$BASE/vault-plugin-secrets-pdbmux_${V}_SHA256SUMS" | awk '/
 ### From source
 
 ```sh
-make build  # writes ./dist/vault-plugin-secrets-pdbmux
+VERSION=$TAG make build  # writes ./dist/vault-plugin-secrets-pdbmux
 ```
 
 Copy it into `plugin_directory` and take `SHA256` from `sha256sum` as above.
+Register it with the version the binary reports: build with `VERSION=$TAG`
+and register with `-version="$TAG"`. Without `VERSION`, `make build` stamps
+`git describe` output, which the plugin reports only when it is a full
+`X.Y.Z` version.
 
 ### Register and enable
 
@@ -133,16 +138,23 @@ the mount to that version, then reload:
 ```sh
 vault plugin register -sha256="$SHA256" -version="$TAG" secret vault-plugin-secrets-pdbmux
 vault secrets tune -plugin-version="$TAG" pdbmux
-vault write sys/plugins/reload/backend plugin=vault-plugin-secrets-pdbmux
+vault write sys/plugins/reload/backend plugin=vault-plugin-secrets-pdbmux scope=global
 ```
 
-Registering a new sha256 without `-version` and reloading does not upgrade a
-mount pinned to a version: it keeps running the old registration.
+`scope=global` reloads the plugin on every node of an HA or integrated-storage
+(raft) cluster; without it only the node that receives the request reloads.
 
-With [terraform-vault](https://github.com/IUCLabs/terraform-vault), set
-`version` in the plugin's `config/plugins` YAML: it registers the plugin with
-that version and pins the mount to it, so a release bump is a change to
-`version` and `sha256` there.
+Registering a new sha256 without `-version` and reloading does not upgrade a
+mount pinned to a version: it keeps running the old registration. An RPM
+upgrade replaces the binary in place, so the old registration's sha256 no
+longer matches the file on disk and the reload fails until the new binary is
+registered with `-version` and the mount tuned to it, as above.
+
+[terraform-vault](https://github.com/IUCLabs/terraform-vault) has no pdbmux
+support yet. To manage the engine there, add a pdbmux entry to its plugin
+catalog YAML under `config/plugins` (with `version` and `sha256`, so the
+plugin registers versioned and the mount pins to it) and a mount for it; a
+release bump is then a change to `version` and `sha256` there.
 
 ## Configuration
 

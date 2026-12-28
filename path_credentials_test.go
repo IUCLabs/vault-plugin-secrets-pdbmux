@@ -362,21 +362,30 @@ func TestCredentials_RevokeBeforeExpiryFailsOnError(t *testing.T) {
 
 func TestCredentials_RevokeCallsPdbmuxUntilEveryExpiryPlusGrace(t *testing.T) {
 	now := time.Now()
+	ts := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339Nano) }
 	cases := []struct {
 		name             string
-		vault, pdbmux    time.Time
+		vault, pdbmux    string
 		wantPdbmuxCalled bool
 	}{
-		{"both past grace", now.Add(-time.Minute), now.Add(-time.Minute), false},
-		{"pdbmux expiry later", now.Add(-time.Minute), now.Add(time.Minute), true},
-		{"within grace", now.Add(-2 * time.Second), now.Add(-2 * time.Second), true},
+		{"both past grace", ts(-time.Minute), ts(-time.Minute), false},
+		{"pdbmux expiry later", ts(-time.Minute), ts(time.Minute), true},
+		{"vault expiry later", ts(time.Minute), ts(-time.Minute), true},
+		{"within grace", ts(-2 * time.Second), ts(-2 * time.Second), true},
+		{"legacy lease past grace", now.Add(-time.Minute).Format(time.RFC3339), "", false},
+		{"legacy lease not expired", now.Add(time.Minute).Format(time.RFC3339), "", true},
+		{"unparseable expiry", "not-a-time", ts(-time.Minute), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			b, s, m := setupDecomm(t)
 			resp := readCreds(t, b, s, &logical.Request{})
-			resp.Secret.InternalData["expires_at"] = tc.vault.Format(time.RFC3339Nano)
-			resp.Secret.InternalData["pdbmux_expires_at"] = tc.pdbmux.Format(time.RFC3339Nano)
+			resp.Secret.InternalData["expires_at"] = tc.vault
+			if tc.pdbmux == "" {
+				delete(resp.Secret.InternalData, "pdbmux_expires_at")
+			} else {
+				resp.Secret.InternalData["pdbmux_expires_at"] = tc.pdbmux
+			}
 
 			if _, err := b.HandleRequest(context.Background(), &logical.Request{
 				Operation: logical.RevokeOperation,
@@ -421,6 +430,11 @@ func TestCredentials_EffectiveTTLBelowMinimumRefusedBeforeMint(t *testing.T) {
 	})
 	if err != nil || resp == nil || !resp.IsError() || !strings.Contains(resp.Data["error"].(string), "minimum") {
 		t.Fatalf("expected an error response, got err=%v resp=%v", err, resp)
+	}
+	for _, hint := range []string{"ttl/max_ttl", "max lease ttl", "max_token_ttl"} {
+		if msg := resp.Data["error"].(string); !strings.Contains(msg, hint) {
+			t.Fatalf("expected the refusal to name %q, got %q", hint, msg)
+		}
 	}
 	if len(m.authHeaders) != 0 {
 		t.Fatalf("expected pdbmux not called, got %d calls", len(m.authHeaders))

@@ -26,11 +26,11 @@ value.
 | `ca_cert`                 | string | no       | `""`    | PEM CA certificate used to verify pdbmux's TLS certificate. Empty uses the system trust store. |
 | `request_timeout_seconds` | int    | no       | `30`    | HTTP timeout, in seconds, for admin API calls.                              |
 | `allow_insecure_http`     | bool   | no       | `false` | Permit an `http://` `base_url`. The admin token and minted tokens then cross the network in clear text. |
-| `max_token_ttl`           | duration | no     | `24h`   | pdbmux's own `max_token_ttl`. Role `ttl`/`max_ttl` above it are refused, and minted TTLs are clamped to it. Set it to match pdbmux. |
+| `max_token_ttl`           | duration | no     | `24h`   | pdbmux's own `max_token_ttl`. Role `ttl`/`max_ttl` above it are refused, and minted TTLs are clamped to it. Set it to match pdbmux. Must be at least `2s`. |
 
 The write is refused, and nothing is stored, when `base_url` is not a valid
-`https://` URL with a host (or `http://` without `allow_insecure_http=true`)
-or `ca_cert` is not a valid PEM bundle.
+`https://` URL with a host (or `http://` without `allow_insecure_http=true`),
+`ca_cert` is not a valid PEM bundle, or `max_token_ttl` is below `2s`.
 
 ### Example
 

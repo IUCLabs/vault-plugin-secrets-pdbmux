@@ -133,7 +133,8 @@ func TestConfig_WriteValidation(t *testing.T) {
 		{"no scheme", map[string]interface{}{"base_url": "pdbmux.example.com"}, "scheme must be https"},
 		{"no host", map[string]interface{}{"base_url": "https://"}, "must include a host"},
 		{"bad ca_cert", map[string]interface{}{"base_url": "https://pdbmux.example.com", "ca_cert": "not pem"}, "ca_cert is not a valid PEM"},
-		{"zero max_token_ttl", map[string]interface{}{"base_url": "https://pdbmux.example.com", "max_token_ttl": "0"}, "max_token_ttl must be at least 1s"},
+		{"zero max_token_ttl", map[string]interface{}{"base_url": "https://pdbmux.example.com", "max_token_ttl": "0"}, "max_token_ttl must be at least 2s"},
+		{"max_token_ttl below minimum", map[string]interface{}{"base_url": "https://pdbmux.example.com", "max_token_ttl": "1s"}, "max_token_ttl must be at least 2s"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

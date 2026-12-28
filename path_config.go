@@ -162,8 +162,8 @@ func (b *pdbmuxBackend) pathConfigWrite(ctx context.Context, req *logical.Reques
 	}
 	if v, ok := data.GetOk("max_token_ttl"); ok {
 		config.MaxTokenTTL = time.Duration(v.(int)) * time.Second
-		if config.MaxTokenTTL < time.Second {
-			return logical.ErrorResponse("max_token_ttl must be at least 1s"), nil
+		if config.MaxTokenTTL < minTokenTTL {
+			return logical.ErrorResponse("max_token_ttl must be at least %s", minTokenTTL), nil
 		}
 	} else if config.MaxTokenTTL <= 0 {
 		config.MaxTokenTTL = defaultMaxTokenTTL

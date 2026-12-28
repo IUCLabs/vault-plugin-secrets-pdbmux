@@ -249,8 +249,9 @@ func TestNewFactory_RunningVersion(t *testing.T) {
 		"2d02c72":             "",
 		"v1.2.3":              "v1.2.3",
 		"0.1.0":               "v0.1.0",
-		"v1.2":                "v1.2.0",
-		"1234567":             "v1234567.0.0",
+		"v1.2":                "",
+		"1234567":             "",
+		"v1.2.3+build.1":      "v1.2.3+build.1",
 		"v0.1.0-3-gabc-dirty": "v0.1.0-3-gabc-dirty",
 	}
 	for in, want := range cases {
