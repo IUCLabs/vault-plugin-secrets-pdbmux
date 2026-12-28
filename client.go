@@ -17,7 +17,10 @@ import (
 
 var errBackendNotConfigured = errors.New("pdbmux backend not configured: write connection details to config/ first")
 
-const defaultHTTPTimeout = 30 * time.Second
+const (
+	defaultHTTPTimeout = 30 * time.Second
+	maxErrorBodyBytes  = 512
+)
 
 type pdbmuxClient struct {
 	baseURL    string
@@ -54,7 +57,13 @@ func newClient(config *pdbmuxConfig) (*pdbmuxClient, error) {
 	return &pdbmuxClient{
 		baseURL:    baseURL,
 		adminToken: config.AdminToken,
-		httpClient: &http.Client{Timeout: timeout, Transport: transport},
+		httpClient: &http.Client{
+			Timeout:   timeout,
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}, nil
 }
 
@@ -161,7 +170,7 @@ func (c *pdbmuxClient) do(ctx context.Context, method, path string, payload, out
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &apiError{Method: method, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(respBody))}
+		return &apiError{Method: method, Path: path, StatusCode: resp.StatusCode, Body: truncateBody(respBody)}
 	}
 
 	if out == nil {
@@ -171,4 +180,11 @@ func (c *pdbmuxClient) do(ctx context.Context, method, path string, payload, out
 		return fmt.Errorf("decoding pdbmux response: %w", err)
 	}
 	return nil
+}
+
+func truncateBody(body []byte) string {
+	if len(body) > maxErrorBodyBytes {
+		body = append(body[:maxErrorBodyBytes:maxErrorBodyBytes], "..."...)
+	}
+	return strings.ToValidUTF8(strings.TrimSpace(string(body)), "")
 }

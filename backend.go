@@ -23,8 +23,8 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 }
 
 // NewFactory returns a Factory whose backend self-reports version to Vault.
-// Vault adopts a self-reported version on unversioned registration and refuses
-// one that is not semver, so anything else (e.g. "dev") is reported as empty.
+// The version is reported in Vault's canonical "vX.Y.Z" form; anything that is
+// not semver (e.g. "dev") is reported as empty.
 func NewFactory(version string) logical.Factory {
 	return func(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
 		b := backend(runningVersion(version))
@@ -39,10 +39,11 @@ func runningVersion(v string) string {
 	if v == "" {
 		return ""
 	}
-	if _, err := goversion.NewSemver(v); err != nil {
+	sv, err := goversion.NewSemver(v)
+	if err != nil {
 		return ""
 	}
-	return v
+	return "v" + sv.String()
 }
 
 func backend(version string) *pdbmuxBackend {

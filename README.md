@@ -20,6 +20,9 @@ To manage the engine's mount, config, and roles from Terraform, use
 - Vault or OpenBao with external plugin support (built against Vault SDK
   v0.14.0; no other versions are tested in this repo)
 - A pdbmux instance with authenticated operations enabled (`database_url`, `token_pepper`, `admin_token`) and its admin bearer token
+- pdbmux at least the release containing [IUCLabs/pdbmux#3](https://github.com/IUCLabs/pdbmux/pull/3)
+  (auth hardening), whose mint validation (certname patterns, subject, label,
+  ttl) the role checks in this engine match
 - Go 1.25+ to build from source
 
 ## Installation
@@ -114,16 +117,32 @@ Copy it into `plugin_directory` and take `SHA256` from `sha256sum` as above.
 
 ### Register and enable
 
+Register with an explicit version. The plugin reports its release version to
+Vault, so an unversioned `vault plugin register` adopts that version anyway and
+the mount pins to it; register versioned from the start so upgrades stay
+explicit.
+
 ```sh
-vault plugin register -sha256="$SHA256" secret vault-plugin-secrets-pdbmux
+vault plugin register -sha256="$SHA256" -version="$TAG" secret vault-plugin-secrets-pdbmux
 vault secrets enable -path=pdbmux vault-plugin-secrets-pdbmux
 ```
 
-After replacing the binary, register the new sha256 and reload the plugin:
+To upgrade, install the new binary, register it under its own version, move
+the mount to that version, then reload:
 
 ```sh
+vault plugin register -sha256="$SHA256" -version="$TAG" secret vault-plugin-secrets-pdbmux
+vault secrets tune -plugin-version="$TAG" pdbmux
 vault write sys/plugins/reload/backend plugin=vault-plugin-secrets-pdbmux
 ```
+
+Registering a new sha256 without `-version` and reloading does not upgrade a
+mount pinned to a version: it keeps running the old registration.
+
+With [terraform-vault](https://github.com/IUCLabs/terraform-vault), set
+`version` in the plugin's `config/plugins` YAML: it registers the plugin with
+that version and pins the mount to it, so a release bump is a change to
+`version` and `sha256` there.
 
 ## Configuration
 
@@ -178,7 +197,7 @@ Revoke it early:
 vault lease revoke pdbmux/creds/decomm/AbC...
 ```
 
-Every role needs a `ttl`, at most the config's `max_token_ttl` (default
+Every role needs a `ttl` of at least `2s` and at most the config's `max_token_ttl` (default
 `24h`, matching pdbmux). Leases are not renewable: the token's pdbmux expiry
 is fixed at mint, so read `creds/<role>` again for longer access.
 

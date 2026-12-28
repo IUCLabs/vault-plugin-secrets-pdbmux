@@ -3,6 +3,7 @@ package pdbmux
 import (
 	"context"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -122,5 +123,47 @@ func TestClient_TLSWithCACert(t *testing.T) {
 	}
 	if err := trusted.RevokeToken(context.Background(), "abc"); err != nil {
 		t.Fatalf("expected the call to succeed with ca_cert: %v", err)
+	}
+}
+
+func TestClient_DoesNotFollowRedirects(t *testing.T) {
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(target.Close)
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirector.Close)
+
+	client, err := newClient(&pdbmuxConfig{BaseURL: redirector.URL, AdminToken: "secret", AllowInsecureHTTP: true})
+	if err != nil {
+		t.Fatalf("newClient: %v", err)
+	}
+	err = client.RevokeToken(context.Background(), "abc")
+	if err == nil || !strings.Contains(err.Error(), "307") {
+		t.Fatalf("expected the redirect returned as a 307 error, got %v", err)
+	}
+	if targetHits != 0 {
+		t.Fatalf("expected the redirect not followed, target hit %d times", targetHits)
+	}
+}
+
+func TestClient_ErrorBodyTruncated(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, strings.Repeat("x", 4096), http.StatusBadRequest)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, _ := newClient(&pdbmuxConfig{BaseURL: srv.URL, AdminToken: "secret", AllowInsecureHTTP: true})
+	err := client.RevokeToken(context.Background(), "abc")
+	var apiErr *apiError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected an apiError, got %v", err)
+	}
+	if len(apiErr.Body) != maxErrorBodyBytes+len("...") || !strings.HasSuffix(apiErr.Body, "...") {
+		t.Fatalf("expected the body truncated to %d bytes, got %d", maxErrorBodyBytes, len(apiErr.Body))
 	}
 }

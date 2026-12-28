@@ -3,6 +3,7 @@ package pdbmux
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -98,8 +99,10 @@ func TestCredentials_MintPayloadAndRevoke(t *testing.T) {
 	if resp.Secret.InternalData["id"] != id || resp.Secret.InternalData["role"] != "decomm" {
 		t.Fatalf("unexpected internal data: %v", resp.Secret.InternalData)
 	}
-	if _, err := time.Parse(time.RFC3339, resp.Secret.InternalData["expires_at"].(string)); err != nil {
-		t.Fatalf("internal expires_at not RFC3339: %v", err)
+	for _, k := range []string{"expires_at", "pdbmux_expires_at"} {
+		if _, err := time.Parse(time.RFC3339Nano, resp.Secret.InternalData[k].(string)); err != nil {
+			t.Fatalf("internal %s not RFC3339: %v", k, err)
+		}
 	}
 	if m.activeCount() != 1 {
 		t.Fatalf("expected 1 active token, got %d", m.activeCount())
@@ -316,16 +319,17 @@ func TestCredentials_RenewRefused(t *testing.T) {
 		Storage:   s,
 		Secret:    resp.Secret,
 	})
-	if err == nil || renewResp == nil || !renewResp.IsError() ||
-		!strings.Contains(renewResp.Data["error"].(string), "not renewable") {
-		t.Fatalf("expected renewal refused, got err=%v resp=%v", err, renewResp)
+	if !errors.Is(err, logical.ErrUnsupportedOperation) || renewResp != nil {
+		t.Fatalf("expected renewal refused as unsupported, got err=%v resp=%v", err, renewResp)
 	}
 }
 
 func TestCredentials_RevokeAfterExpirySkipsPdbmux(t *testing.T) {
 	b, s, m := setupDecomm(t)
 	resp := readCreds(t, b, s, &logical.Request{})
-	resp.Secret.InternalData["expires_at"] = time.Now().Add(-time.Minute).Format(time.RFC3339)
+	past := time.Now().Add(-time.Minute).Format(time.RFC3339Nano)
+	resp.Secret.InternalData["expires_at"] = past
+	resp.Secret.InternalData["pdbmux_expires_at"] = past
 	m.failWith(http.StatusServiceUnavailable)
 
 	if _, err := b.HandleRequest(context.Background(), &logical.Request{
@@ -353,5 +357,72 @@ func TestCredentials_RevokeBeforeExpiryFailsOnError(t *testing.T) {
 		Secret:    resp.Secret,
 	}); err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("expected the revoke to fail so Vault retries, got %v", err)
+	}
+}
+
+func TestCredentials_RevokeCallsPdbmuxUntilEveryExpiryPlusGrace(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name             string
+		vault, pdbmux    time.Time
+		wantPdbmuxCalled bool
+	}{
+		{"both past grace", now.Add(-time.Minute), now.Add(-time.Minute), false},
+		{"pdbmux expiry later", now.Add(-time.Minute), now.Add(time.Minute), true},
+		{"within grace", now.Add(-2 * time.Second), now.Add(-2 * time.Second), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, s, m := setupDecomm(t)
+			resp := readCreds(t, b, s, &logical.Request{})
+			resp.Secret.InternalData["expires_at"] = tc.vault.Format(time.RFC3339Nano)
+			resp.Secret.InternalData["pdbmux_expires_at"] = tc.pdbmux.Format(time.RFC3339Nano)
+
+			if _, err := b.HandleRequest(context.Background(), &logical.Request{
+				Operation: logical.RevokeOperation,
+				Path:      "creds/decomm",
+				Storage:   s,
+				Secret:    resp.Secret,
+			}); err != nil {
+				t.Fatalf("revoke: %v", err)
+			}
+			if called := len(m.revoked) == 1; called != tc.wantPdbmuxCalled {
+				t.Fatalf("pdbmux revoke called=%v, want %v", called, tc.wantPdbmuxCalled)
+			}
+		})
+	}
+}
+
+func TestCredentials_PdbmuxNon400ClientErrorsAreInternal(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			b, s, m := setupDecomm(t)
+			m.failWith(status)
+			resp, err := b.HandleRequest(context.Background(), &logical.Request{
+				Operation: logical.ReadOperation,
+				Path:      "creds/decomm",
+				Storage:   s,
+			})
+			if err == nil || (resp != nil && resp.IsError()) {
+				t.Fatalf("expected %d as an internal error, got err=%v resp=%v", status, err, resp)
+			}
+		})
+	}
+}
+
+func TestCredentials_EffectiveTTLBelowMinimumRefusedBeforeMint(t *testing.T) {
+	b, s, m := setupDecomm(t)
+	b.System().(*logical.StaticSystemView).MaxLeaseTTLVal = time.Second
+
+	resp, err := b.HandleRequest(context.Background(), &logical.Request{
+		Operation: logical.ReadOperation,
+		Path:      "creds/decomm",
+		Storage:   s,
+	})
+	if err != nil || resp == nil || !resp.IsError() || !strings.Contains(resp.Data["error"].(string), "minimum") {
+		t.Fatalf("expected an error response, got err=%v resp=%v", err, resp)
+	}
+	if len(m.authHeaders) != 0 {
+		t.Fatalf("expected pdbmux not called, got %d calls", len(m.authHeaders))
 	}
 }
