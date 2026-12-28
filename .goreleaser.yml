@@ -1,0 +1,70 @@
+version: 2
+project_name: vault-plugin-secrets-pdbmux
+
+builds:
+  - main: ./cmd/vault-plugin-secrets-pdbmux
+    env:
+      - CGO_ENABLED=0
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Tag }}
+    goos: [linux]
+    goarch: [amd64]
+
+archives:
+  - formats: [binary]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+nfpms:
+  - &rpm
+    id: vault
+    package_name: vault-plugin-secrets-pdbmux
+    bindir: /usr/libexec/vault-plugins
+    scripts:
+      preinstall: packaging/scripts/preinstall-vault.sh
+    replaces: [vault-plugin-secrets-pdbmux]
+    provides: [vault-plugin-secrets-pdbmux]
+    formats: [rpm]
+    file_name_template: "{{ .ConventionalFileName }}"
+    release: "1"
+    section: default
+    priority: extra
+    description: Vault/OpenBao dynamic secrets engine for pdbmux tokens
+    maintainer: IUCLabs
+    homepage: https://github.com/IUCLabs/vault-plugin-secrets-pdbmux
+    license: MIT
+  - <<: *rpm
+    id: openbao
+    package_name: openbao-plugin-secrets-pdbmux
+    bindir: /usr/libexec/openbao-plugins
+    scripts:
+      preinstall: packaging/scripts/preinstall-openbao.sh
+    replaces: [openbao-plugin-secrets-pdbmux]
+    provides: [openbao-plugin-secrets-pdbmux]
+
+dockers_v2:
+  - images: ["ghcr.io/iuclabs/{{ .ProjectName }}"]
+    tags: ["{{ .Tag }}", "latest"]
+    platforms: [linux/amd64]
+    labels:
+      org.opencontainers.image.source: "https://github.com/IUCLabs/{{ .ProjectName }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
+  algorithm: sha256
+
+signs:
+  - artifacts: checksum
+    cmd: scripts/sign.sh
+    args: ["${artifact}", "${signature}"]
+
+release:
+  use_existing_draft: true
+  mode: keep-existing
+
+changelog:
+  disable: true
