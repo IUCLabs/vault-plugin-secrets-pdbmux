@@ -28,15 +28,15 @@ To manage the engine's mount, config, and roles from Terraform, use
 
 ## Installation
 
-Release assets download through artifactapi's GitHub proxy, which serves
-`https://artifactapi.k8s.syd1.au.unkin.net/api/v1/remote/github/IUCLabs/vault-plugin-secrets-pdbmux/releases/download/<tag>/<file>`.
+The Vault and OpenBao RPMs and the plugin binary are attached to each
+[GitHub release](https://github.com/IUCLabs/vault-plugin-secrets-pdbmux/releases).
 Each method below ends with `SHA256` set for [registration](#register-and-enable).
 With OpenBao, use `bao` in place of `vault`.
 
 ```sh
 TAG=vX.Y.Z  # the release to install
 V=${TAG#v}
-BASE=https://artifactapi.k8s.syd1.au.unkin.net/api/v1/remote/github/IUCLabs/vault-plugin-secrets-pdbmux/releases/download/$TAG
+BASE=https://github.com/IUCLabs/vault-plugin-secrets-pdbmux/releases/download/$TAG
 ```
 
 ### RPM
@@ -47,7 +47,6 @@ Install the Vault RPM or the OpenBao RPM, not both. Set the server's
 Vault: installs `/usr/libexec/vault-plugins/vault-plugin-secrets-pdbmux`.
 
 ```sh
-dnf install vault-plugin-secrets-pdbmux  # from a yum repo carrying it, or from the release:
 dnf install "$BASE/vault-plugin-secrets-pdbmux-$V-1.x86_64.rpm"
 
 SHA256=$(sha256sum /usr/libexec/vault-plugins/vault-plugin-secrets-pdbmux | cut -d' ' -f1)
@@ -56,7 +55,6 @@ SHA256=$(sha256sum /usr/libexec/vault-plugins/vault-plugin-secrets-pdbmux | cut 
 OpenBao: installs `/usr/libexec/openbao-plugins/vault-plugin-secrets-pdbmux`.
 
 ```sh
-dnf install openbao-plugin-secrets-pdbmux  # from a yum repo carrying it, or from the release:
 dnf install "$BASE/openbao-plugin-secrets-pdbmux-$V-1.x86_64.rpm"
 
 SHA256=$(sha256sum /usr/libexec/openbao-plugins/vault-plugin-secrets-pdbmux | cut -d' ' -f1)
